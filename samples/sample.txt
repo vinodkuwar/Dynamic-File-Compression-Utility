@@ -1,0 +1,41 @@
+Dynamic File Compression Utility (DFC) - Sample Text Document
+================================================================
+
+This is a structured plain-text log and documentation sample used for testing
+lossless compression algorithms, entropy estimation, and Zstandard dictionary
+training in the Dynamic File Compression Utility (DFC).
+
+Section 1: System Architecture Overview
+---------------------------------------
+The Dynamic File Compression Utility inspects each input file using magic bytes,
+MIME type heuristics, Shannon entropy, and printable text ratio before selecting
+an optimal lossless compression codec (gzip, bz2, lzma, zstandard, or brotli).
+Structured text files typically exhibit lower Shannon entropy (around 4.0 to 5.2
+bits per byte) and high text ratios (> 0.95), making them ideal candidates for
+Brotli, Zstandard, or LZMA depending on the selected performance mode.
+
+Section 2: Simulated Application Logs
+-------------------------------------
+2026-12-30T09:00:01Z INFO  [detector]   Analyzed sample.txt: entropy=4.62, text_ratio=1.00
+2026-12-30T09:00:02Z INFO  [strategy]   Mode=auto selected codec=brotli level=6
+2026-12-30T09:00:03Z INFO  [compressor] Streaming compression completed in 0.012s
+2026-12-30T09:00:04Z INFO  [verifier]   SHA-256 checksum verified: PASS
+2026-12-30T09:00:05Z INFO  [archive]    TAR+Zstd archive created with path-traversal protection
+2026-12-30T09:00:06Z INFO  [detector]   Analyzed sample.csv: entropy=4.35, text_ratio=1.00
+2026-12-30T09:00:07Z INFO  [strategy]   Mode=fast selected codec=zstd level=1
+2026-12-30T09:00:08Z INFO  [compressor] Atomic file replacement succeeded
+2026-12-30T09:00:09Z INFO  [verifier]   Original file preserved; integrity PASS
+2026-12-30T09:00:10Z INFO  [dict]       Zstandard dictionary trained on structured samples
+
+Section 3: Repeated Telemetry Records for Realistic Compression Ratio
+---------------------------------------------------------------------
+record_id=1001 status=OK region=us-east-1 codec=zstd mode=auto latency_ms=12.4
+record_id=1002 status=OK region=us-east-1 codec=brotli mode=balanced latency_ms=18.1
+record_id=1003 status=OK region=eu-west-1 codec=lzma mode=max latency_ms=42.7
+record_id=1004 status=OK region=ap-south-1 codec=gzip mode=fast latency_ms=9.3
+record_id=1005 status=OK region=us-west-2 codec=bz2 mode=max latency_ms=31.0
+record_id=1006 status=OK region=us-east-1 codec=zstd mode=auto latency_ms=11.9
+record_id=1007 status=OK region=us-east-1 codec=brotli mode=balanced latency_ms=17.8
+record_id=1008 status=OK region=eu-west-1 codec=lzma mode=max latency_ms=41.5
+record_id=1009 status=OK region=ap-south-1 codec=gzip mode=fast latency_ms=8.9
+record_id=1010 status=OK region=us-west-2 codec=bz2 mode=max latency_ms=29.6

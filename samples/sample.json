@@ -1,0 +1,16 @@
+{
+  "project": "Dynamic File Compression Utility (DFC)",
+  "version": "1.0.0",
+  "supported_codecs": ["gzip", "bz2", "lzma", "zstd", "brotli"],
+  "modes": ["auto", "fast", "balanced", "max"],
+  "records": [
+    {"id": 1, "type": "text", "codec": "brotli", "level": 6, "verified": true, "region": "us-east-1"},
+    {"id": 2, "type": "csv", "codec": "brotli", "level": 6, "verified": true, "region": "us-east-1"},
+    {"id": 3, "type": "json", "codec": "zstd", "level": 5, "verified": true, "region": "eu-west-1"},
+    {"id": 4, "type": "binary", "codec": "zstd", "level": 6, "verified": true, "region": "us-west-2"},
+    {"id": 5, "type": "archive", "codec": "tar+zstd", "level": 6, "verified": true, "region": "ap-south-1"},
+    {"id": 6, "type": "text", "codec": "lzma", "level": 9, "verified": true, "region": "us-east-1"},
+    {"id": 7, "type": "csv", "codec": "gzip", "level": 6, "verified": true, "region": "eu-west-1"},
+    {"id": 8, "type": "json", "codec": "bz2", "level": 9, "verified": true, "region": "us-west-2"}
+  ]
+}

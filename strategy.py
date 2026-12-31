@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import bz2
+import gzip
+import lzma
 from dataclasses import dataclass
+from pathlib import Path
+
+import brotli
+import zstandard as zstd
 
 from config import (
+    AUTO_COMPARE_MAX_BYTES,
     DEFAULT_CHUNK_SIZE,
     LARGE_CHUNK_SIZE,
     MAX_PARALLEL_WORKERS,
     PARALLEL_THRESHOLD_BYTES,
+    PASSTHROUGH_CODEC,
     SUPPORTED_CODECS,
     SUPPORTED_MODES,
     UnsupportedFormatError,
@@ -168,4 +177,70 @@ def select_strategy(
         mode=normalized_mode,
         workers=MAX_PARALLEL_WORKERS if use_parallel else 1,
         reason=reason,
+    )
+
+
+def _compress_buffer_for_size(codec: str, level: int, data: bytes) -> int:
+    """Return compressed byte length of data for the given codec and level."""
+    if codec == "gzip":
+        return len(gzip.compress(data, compresslevel=level))
+    if codec == "bz2":
+        return len(bz2.compress(data, compresslevel=level))
+    if codec == "lzma":
+        return len(lzma.compress(data, preset=level))
+    if codec == "zstd":
+        return len(zstd.ZstdCompressor(level=level).compress(data))
+    if codec == "brotli":
+        return len(brotli.compress(data, quality=level))
+    raise UnsupportedFormatError(f"Unsupported codec '{codec}'.")
+
+
+def select_best_auto_plan(file_path: Path, detection: DetectionResult) -> CompressionPlan:
+    """Compare actual compressed sizes across all 5 codecs for files <= AUTO_COMPARE_MAX_BYTES."""
+    if detection.is_empty:
+        return select_strategy(detection, mode="auto")
+
+    if detection.file_size > AUTO_COMPARE_MAX_BYTES:
+        return select_strategy(detection, mode="auto")
+
+    data = file_path.read_bytes()
+    best_codec: str | None = None
+    best_level = 0
+    best_size = detection.file_size  # Must strictly beat original size to be beneficial
+
+    for candidate in SUPPORTED_CODECS:
+        level = _default_level(candidate, "auto")
+        comp_size = _compress_buffer_for_size(candidate, level, data)
+        if comp_size < best_size:
+            best_size = comp_size
+            best_codec = candidate
+            best_level = level
+
+    if best_codec is None:
+        return CompressionPlan(
+            codec=PASSTHROUGH_CODEC,
+            level=0,
+            chunk_size=DEFAULT_CHUNK_SIZE,
+            use_parallel=False,
+            skip_recommended=True,
+            mode="auto",
+            workers=1,
+            reason=(
+                f"Auto mode compared all 5 codecs on {detection.file_size} B; "
+                "no codec reduced file size. Using lossless passthrough fallback."
+            ),
+        )
+
+    return CompressionPlan(
+        codec=best_codec,
+        level=best_level,
+        chunk_size=DEFAULT_CHUNK_SIZE,
+        use_parallel=False,
+        skip_recommended=False,
+        mode="auto",
+        workers=1,
+        reason=(
+            f"Auto mode compared all 5 codecs and selected {best_codec} (level {best_level}): "
+            f"{detection.file_size} B -> {best_size} B."
+        ),
     )

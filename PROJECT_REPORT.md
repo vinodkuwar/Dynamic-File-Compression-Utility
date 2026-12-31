@@ -18,7 +18,7 @@
 
 ## 2. Abstract
 
-Data storage and network transfer efficiency depend heavily on selecting an appropriate lossless compression algorithm for the underlying data characteristics. Conventional compression tools apply a single fixed algorithm regardless of file structure, often wasting CPU cycles on already-compressed media or achieving suboptimal compression ratios on structured text. **Dynamic File Compression Utility (DFC)** is a cross-platform Python application that inspects each input file's magic bytes, MIME type, Shannon entropy, and printable text ratio before automatically selecting an optimal lossless codec from five supported algorithms (`gzip`, `bz2`, `lzma`, `zstd`, and `brotli`). DFC provides memory-efficient streaming I/O, chunk-based parallel compression via `ThreadPoolExecutor` for large files (`>= 8 MiB`), atomic temporary-file replacement, `.dfc.json` metadata manifests, SHA-256 round-trip integrity verification, optional Zstandard dictionary training, path-traversal-protected TAR+Zstandard folder archiving, an independent CLI, and a responsive Tkinter GUI. Automated testing via `pytest` confirms **35/35 tests passing**, alongside independent verification of all five codecs, SHA-256 hashes, and archive security.
+Data storage and network transfer efficiency depend heavily on selecting an appropriate lossless compression algorithm for the underlying data characteristics. Conventional compression tools apply a single fixed algorithm regardless of file structure, often wasting CPU cycles on already-compressed media or achieving suboptimal compression ratios on structured text. **Dynamic File Compression Utility (DFC)** is a cross-platform Python application that inspects each input file's magic bytes, MIME type, Shannon entropy, and printable text ratio before automatically selecting an optimal lossless codec from five supported algorithms (`gzip`, `bz2`, `lzma`, `zstd`, and `brotli`). DFC provides memory-efficient streaming I/O, chunk-based parallel compression via `ThreadPoolExecutor` for large files (`>= 8 MiB`), atomic temporary-file replacement, `.dfc.json` metadata manifests, SHA-256 round-trip integrity verification, optional Zstandard dictionary training, path-traversal-protected TAR+Zstandard folder archiving, an independent CLI, and a responsive Tkinter GUI. Automated testing via `pytest` confirms **39/39 tests passing**, alongside independent verification of all five codecs, SHA-256 hashes, passthrough fallback, and archive security.
 
 ---
 
@@ -108,9 +108,9 @@ flowchart TD
 
 1. **`config.py`**: Centralizes application metadata, directory paths (`output/`, `dictionaries/`, `samples/`), supported codecs/modes, chunk thresholds (`1 MiB` default, `4 MiB` large, `8 MiB` parallel threshold), and custom exception classes (`DFCError` hierarchy).
 2. **`detector.py`**: Reads up to 64 KiB of the target file to match magic-byte signatures (GZIP, BZIP2, XZ, ZSTD, ZIP, RAR, 7z, PNG, JPEG, GIF, PDF, MP3, MP4, WebM, SQLite, ELF, PE, BMP, TAR, WebP, WAV), compute Shannon entropy ($0.0\text{–}8.0$ bits/byte), compute printable/UTF-8 text ratio, and flag already-compressed or empty files.
-3. **`strategy.py`**: Produces a `CompressionPlan` specifying `codec`, `level`, `chunk_size`, `use_parallel`, `skip_recommended`, `workers`, and human-readable `reason`.
-4. **`compress.py`**: Implements streaming compression for all five codecs and ordered parallel chunk compression via `ThreadPoolExecutor` for `gzip`, `bz2`, `lzma`, and `zstd` on files `>= 8 MiB`. Enforces disk-space checks, overwrite protection, atomic writes (`.dfc.tmp` + `os.replace`), and `.dfc.json` manifest generation.
-5. **`decompress.py`**: Identifies compression format from `.dfc.json` manifest, magic bytes, or file extension; streams output atomically; and raises `CorruptedDataError` on truncated or invalid streams.
+3. **`strategy.py`**: Produces a `CompressionPlan` specifying `codec`, `level`, `chunk_size`, `use_parallel`, `skip_recommended`, `workers`, and human-readable `reason`. For `auto` mode on files `<= 2 MiB` (`AUTO_COMPARE_MAX_BYTES`), `select_best_auto_plan()` compares actual compressed sizes across all five codecs and picks the smallest output (or `codec="none"` passthrough if none reduces size).
+4. **`compress.py`**: Implements streaming compression for all five codecs and ordered parallel chunk compression via `ThreadPoolExecutor` for `gzip`, `bz2`, `lzma`, and `zstd` on files `>= 8 MiB`. Enforces disk-space checks, overwrite protection, atomic writes (`.dfc.tmp` + `os.replace`), `.dfc.json` manifest generation, and lossless passthrough fallback (`codec="none"`, `.dfc` output) when automatic/mode-selected compression produces output `>= original_size`. Forced `--codec` runs retain the requested codec while reporting `compression_beneficial=False` if size increases.
+5. **`decompress.py`**: Identifies compression format from `.dfc.json` manifest, magic bytes, or file extension (including `.dfc` / `codec="none"` passthrough); streams output atomically; and raises `CorruptedDataError` on truncated or invalid streams.
 6. **`verify.py`**: Validates `.dfc.json` schema, checks compressed file hash/size, decompresses to a temporary file, and verifies restored SHA-256 and byte size against the manifest, returning `PASS` or `FAIL` without modifying or deleting the original file.
 7. **`dict_train.py`**: Collects chunks from `.txt`, `.json`, `.jsonl`, `.csv`, and `.log` samples and trains a Zstandard dictionary (`zstd.train_dictionary`), saving it to `dictionaries/dfc_dict.zdict` and raising `DictionaryTrainingError` when samples are insufficient.
 8. **`archive.py`**: Streams folders into `.tar.zst` archives while preserving directory hierarchy and validates every `TarInfo` member during extraction to block `..` traversal, absolute paths, Windows drive letters, and escaping symlinks/hardlinks.
@@ -174,45 +174,49 @@ Testing was conducted in two layers:
 platform win32 -- Python 3.15.3, pytest-9.2.0, pluggy-1.7.0 -- <python-executable>
 cachedir: .pytest_cache
 rootdir: <project-root>
-collecting ... collected 35 items
+collecting ... collected 39 items
 
 tests/test_archive.py::test_archive_and_extract_preserves_structure PASSED [  2%]
 tests/test_archive.py::test_extract_blocks_path_traversal PASSED         [  5%]
-tests/test_compression.py::test_compress_all_codecs_and_manifest[gzip] PASSED [  8%]
-tests/test_compression.py::test_compress_all_codecs_and_manifest[bz2] PASSED [ 11%]
-tests/test_compression.py::test_compress_all_codecs_and_manifest[lzma] PASSED [ 14%]
-tests/test_compression.py::test_compress_all_codecs_and_manifest[zstd] PASSED [ 17%]
-tests/test_compression.py::test_compress_all_codecs_and_manifest[brotli] PASSED [ 20%]
-tests/test_compression.py::test_compress_empty_and_binary_files PASSED   [ 22%]
-tests/test_compression.py::test_compress_large_file_parallel PASSED      [ 25%]
-tests/test_compression.py::test_overwrite_protection_and_missing_input PASSED [ 28%]
-tests/test_compression.py::test_dictionary_training_and_usage PASSED     [ 31%]
-tests/test_compression.py::test_dictionary_training_insufficient_samples PASSED [ 34%]
-tests/test_decompression.py::test_round_trip_all_codecs[gzip] PASSED     [ 37%]
-tests/test_decompression.py::test_round_trip_all_codecs[bz2] PASSED      [ 40%]
-tests/test_decompression.py::test_round_trip_all_codecs[lzma] PASSED     [ 42%]
-tests/test_decompression.py::test_round_trip_all_codecs[zstd] PASSED     [ 45%]
-tests/test_decompression.py::test_round_trip_all_codecs[brotli] PASSED   [ 48%]
-tests/test_decompression.py::test_corrupted_compressed_files[gzip] PASSED [ 51%]
-tests/test_decompression.py::test_corrupted_compressed_files[bz2] PASSED [ 54%]
-tests/test_decompression.py::test_corrupted_compressed_files[lzma] PASSED [ 57%]
-tests/test_decompression.py::test_corrupted_compressed_files[zstd] PASSED [ 60%]
-tests/test_decompression.py::test_corrupted_compressed_files[brotli] PASSED [ 62%]
-tests/test_decompression.py::test_unsupported_format PASSED              [ 65%]
-tests/test_detector.py::test_detect_text_csv_json PASSED                 [ 68%]
+tests/test_compression.py::test_compress_all_codecs_and_manifest[gzip] PASSED [  7%]
+tests/test_compression.py::test_compress_all_codecs_and_manifest[bz2] PASSED [ 10%]
+tests/test_compression.py::test_compress_all_codecs_and_manifest[lzma] PASSED [ 12%]
+tests/test_compression.py::test_compress_all_codecs_and_manifest[zstd] PASSED [ 15%]
+tests/test_compression.py::test_compress_all_codecs_and_manifest[brotli] PASSED [ 17%]
+tests/test_compression.py::test_compress_empty_and_binary_files PASSED   [ 20%]
+tests/test_compression.py::test_compress_large_file_parallel PASSED      [ 23%]
+tests/test_compression.py::test_overwrite_protection_and_missing_input PASSED [ 25%]
+tests/test_compression.py::test_dictionary_training_and_usage PASSED     [ 28%]
+tests/test_compression.py::test_dictionary_training_insufficient_samples PASSED [ 30%]
+tests/test_compression.py::test_very_small_and_incompressible_890_byte_passthrough PASSED [ 33%]
+tests/test_compression.py::test_already_compressed_file_uses_passthrough_fallback PASSED [ 35%]
+tests/test_compression.py::test_large_incompressible_file_over_2mib_passthrough PASSED [ 38%]
+tests/test_decompression.py::test_round_trip_all_codecs[gzip] PASSED     [ 41%]
+tests/test_decompression.py::test_round_trip_all_codecs[bz2] PASSED      [ 43%]
+tests/test_decompression.py::test_round_trip_all_codecs[lzma] PASSED     [ 46%]
+tests/test_decompression.py::test_round_trip_all_codecs[zstd] PASSED     [ 48%]
+tests/test_decompression.py::test_round_trip_all_codecs[brotli] PASSED   [ 51%]
+tests/test_decompression.py::test_corrupted_compressed_files[gzip] PASSED [ 53%]
+tests/test_decompression.py::test_corrupted_compressed_files[bz2] PASSED [ 56%]
+tests/test_decompression.py::test_corrupted_compressed_files[lzma] PASSED [ 58%]
+tests/test_decompression.py::test_corrupted_compressed_files[zstd] PASSED [ 61%]
+tests/test_decompression.py::test_corrupted_compressed_files[brotli] PASSED [ 64%]
+tests/test_decompression.py::test_unsupported_format PASSED              [ 66%]
+tests/test_detector.py::test_detect_text_csv_json PASSED                 [ 69%]
 tests/test_detector.py::test_detect_empty_file PASSED                    [ 71%]
 tests/test_detector.py::test_detect_already_compressed_magic_bytes PASSED [ 74%]
-tests/test_detector.py::test_detect_high_entropy_binary PASSED           [ 77%]
-tests/test_detector.py::test_detect_missing_file PASSED                  [ 80%]
+tests/test_detector.py::test_detect_high_entropy_binary PASSED           [ 76%]
+tests/test_detector.py::test_detect_missing_file PASSED                  [ 79%]
 tests/test_detector.py::test_entropy_and_text_ratio_helpers PASSED       [ 82%]
-tests/test_strategy.py::test_strategy_modes_for_text PASSED              [ 85%]
-tests/test_strategy.py::test_strategy_skips_already_compressed PASSED    [ 88%]
-tests/test_strategy.py::test_strategy_parallel_for_large_files PASSED    [ 91%]
-tests/test_strategy.py::test_strategy_invalid_mode_and_codec PASSED      [ 94%]
+tests/test_strategy.py::test_strategy_modes_for_text PASSED              [ 84%]
+tests/test_strategy.py::test_strategy_skips_already_compressed PASSED    [ 87%]
+tests/test_strategy.py::test_strategy_parallel_for_large_files PASSED    [ 89%]
+tests/test_strategy.py::test_strategy_invalid_mode_and_codec PASSED      [ 92%]
+tests/test_strategy.py::test_select_best_auto_plan_picks_smallest_or_passthrough PASSED [ 94%]
 tests/test_verification.py::test_verify_pass_and_preserves_original PASSED [ 97%]
 tests/test_verification.py::test_verify_detects_tampered_manifest_sha256 PASSED [100%]
 
-============================= 35 passed in 5.36s ==============================
+============================= 39 passed in 2.10s ==============================
 ```
 
 ---
@@ -292,4 +296,4 @@ All five path-traversal and link-escape attack vectors tested against `archive.e
 
 ## 22. Conclusion
 
-The **Dynamic File Compression Utility (DFC)** successfully fulfills all architectural, functional, security, and usability objectives. By uniting content-aware detection, five lossless compression codecs, parallel large-file processing, Zstandard dictionary training, secure TAR+Zstandard archiving, cryptographic SHA-256 verification, and both CLI and Tkinter GUI frontends, DFC delivers a reliable, production-structured, and thoroughly verified software system (**35/35 automated tests passing**).
+The **Dynamic File Compression Utility (DFC)** successfully fulfills all architectural, functional, security, and usability objectives. By uniting content-aware detection, five lossless compression codecs, parallel large-file processing, Zstandard dictionary training, secure TAR+Zstandard archiving, cryptographic SHA-256 verification, and both CLI and Tkinter GUI frontends, DFC delivers a reliable, production-structured, and thoroughly verified software system (**39/39 automated tests passing**).

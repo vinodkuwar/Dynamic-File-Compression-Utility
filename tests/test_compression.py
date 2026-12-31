@@ -8,7 +8,9 @@ import pytest
 
 from compress import compress_file
 from config import (
+    AUTO_COMPARE_MAX_BYTES,
     PARALLEL_THRESHOLD_BYTES,
+    PASSTHROUGH_CODEC,
     SUPPORTED_CODECS,
     DictionaryTrainingError,
     FileValidationError,
@@ -16,6 +18,7 @@ from config import (
 )
 from decompress import decompress_file
 from dict_train import train_dictionary
+from verify import verify_compression
 
 
 @pytest.mark.parametrize("codec", SUPPORTED_CODECS)
@@ -109,3 +112,63 @@ def test_dictionary_training_insufficient_samples(tmp_path: Path) -> None:
     tiny.write_text("hi", encoding="utf-8")
     with pytest.raises(DictionaryTrainingError):
         train_dictionary([tiny], output_path=tmp_path / "fail.zdict")
+
+
+def test_very_small_and_incompressible_890_byte_passthrough(tmp_path: Path) -> None:
+    tiny = tmp_path / "tiny.txt"
+    tiny.write_bytes(b"hello")
+    res_tiny = compress_file(tiny, output_path=tmp_path / "tiny.dfc", mode="auto")
+    assert res_tiny.codec == PASSTHROUGH_CODEC
+    assert res_tiny.fallback_used is True
+    assert res_tiny.compression_beneficial is False
+    assert res_tiny.compressed_size == 5
+    ver_tiny = verify_compression(res_tiny.manifest_path)
+    assert ver_tiny.passed is True
+
+    rand890 = tmp_path / "random_890.bin"
+    rand890.write_bytes(os.urandom(890))
+    res_rand = compress_file(rand890, output_path=tmp_path / "random_890.dfc", mode="auto")
+    assert res_rand.codec == PASSTHROUGH_CODEC
+    assert res_rand.fallback_used is True
+    assert res_rand.compression_beneficial is False
+    assert res_rand.compressed_size == 890
+    ver_rand = verify_compression(res_rand.manifest_path)
+    assert ver_rand.passed is True
+
+    # Forced codec retains requested codec but reports compression_beneficial=False
+    res_forced = compress_file(rand890, output_path=tmp_path / "random_890.zst", mode="auto", codec="zstd")
+    assert res_forced.codec == "zstd"
+    assert res_forced.fallback_used is False
+    assert res_forced.compression_beneficial is False
+    assert res_forced.compressed_size >= 890
+    assert verify_compression(res_forced.manifest_path).passed is True
+
+
+def test_already_compressed_file_uses_passthrough_fallback(tmp_path: Path) -> None:
+    import brotli
+
+    already = tmp_path / "already.br"
+    already.write_bytes(brotli.compress(os.urandom(1200)))
+    res = compress_file(already, output_path=tmp_path / "already.dfc", mode="auto")
+    assert res.codec == PASSTHROUGH_CODEC
+    assert res.fallback_used is True
+    assert res.compression_beneficial is False
+    assert res.compressed_size == already.stat().st_size
+
+    restored = tmp_path / "already_restored.br"
+    decomp = decompress_file(res.compressed_path, output_path=restored)
+    assert decomp.sha256_decompressed == res.sha256_original
+    assert verify_compression(res.manifest_path).passed is True
+
+
+def test_large_incompressible_file_over_2mib_passthrough(tmp_path: Path) -> None:
+    large_rand = tmp_path / "large_random.bin"
+    payload_size = AUTO_COMPARE_MAX_BYTES + (256 * 1024)
+    large_rand.write_bytes(os.urandom(payload_size))
+
+    res = compress_file(large_rand, output_path=tmp_path / "large_random.dfc", mode="auto")
+    assert res.codec == PASSTHROUGH_CODEC
+    assert res.fallback_used is True
+    assert res.compression_beneficial is False
+    assert res.compressed_size == payload_size
+    assert verify_compression(res.manifest_path).passed is True

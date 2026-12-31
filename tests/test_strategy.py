@@ -3,9 +3,9 @@
 from pathlib import Path
 import pytest
 
-from config import UnsupportedFormatError
-from detector import DetectionResult
-from strategy import select_strategy
+from config import PASSTHROUGH_CODEC, UnsupportedFormatError
+from detector import DetectionResult, detect_file
+from strategy import select_best_auto_plan, select_strategy
 
 
 def _make_detection(
@@ -61,3 +61,21 @@ def test_strategy_invalid_mode_and_codec() -> None:
         select_strategy(det, mode="ultra")
     with pytest.raises(UnsupportedFormatError):
         select_strategy(det, mode="auto", forced_codec="rar")
+
+
+def test_select_best_auto_plan_picks_smallest_or_passthrough(tmp_path: Path) -> None:
+    import os
+
+    text_file = tmp_path / "compressible.txt"
+    text_file.write_text("Dynamic File Compression Utility " * 100, encoding="utf-8")
+    det_text = detect_file(text_file)
+    plan_text = select_best_auto_plan(text_file, det_text)
+    assert plan_text.codec in {"gzip", "bz2", "lzma", "zstd", "brotli"}
+    assert plan_text.skip_recommended is False
+
+    tiny_rand = tmp_path / "tiny_random.bin"
+    tiny_rand.write_bytes(os.urandom(890))
+    det_rand = detect_file(tiny_rand)
+    plan_rand = select_best_auto_plan(tiny_rand, det_rand)
+    assert plan_rand.codec == PASSTHROUGH_CODEC
+    assert plan_rand.skip_recommended is True

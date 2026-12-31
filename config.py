@@ -16,6 +16,9 @@ SAMPLES_DIR = BASE_DIR / "samples"
 
 MANIFEST_SUFFIX = ".dfc.json"
 TEMP_SUFFIX = ".dfc.tmp"
+PASSTHROUGH_CODEC = "none"
+PASSTHROUGH_EXTENSION = ".dfc"
+AUTO_COMPARE_MAX_BYTES = 2 * 1024 * 1024  # 2 MiB
 
 SUPPORTED_CODECS: tuple[str, ...] = ("gzip", "bz2", "lzma", "zstd", "brotli")
 SUPPORTED_MODES: tuple[str, ...] = ("auto", "fast", "balanced", "max")

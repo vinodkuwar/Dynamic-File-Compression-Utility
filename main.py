@@ -299,17 +299,28 @@ class DFCApp:
     def _on_compress_done(self, res) -> None:
         self.last_compressed_path = res.compressed_path
         self.last_manifest_path = res.manifest_path
-        self.codec_var.set(f"{res.codec.upper()} (level {res.level}, mode={res.mode})")
+        if res.fallback_used:
+            self.codec_var.set(f"NONE (Passthrough Fallback, mode={res.mode})")
+            self.ratio_var.set("1.0000 (No size reduction — original preserved)")
+            status_msg = f"Passthrough fallback (compression not beneficial): {res.compressed_path.name}"
+        elif not res.compression_beneficial:
+            self.codec_var.set(f"{res.codec.upper()} (level {res.level}, mode={res.mode})")
+            self.ratio_var.set(f"{res.compression_ratio:.4f} (No size reduction; {res.space_savings_percent:.2f}%)")
+            status_msg = f"Completed without size reduction: {res.compressed_path.name}"
+        else:
+            self.codec_var.set(f"{res.codec.upper()} (level {res.level}, mode={res.mode})")
+            self.ratio_var.set(f"{res.compression_ratio:.4f} ({res.space_savings_percent:.2f}% saved)")
+            status_msg = f"Compression complete: {res.compressed_path.name}"
+
         self.orig_size_var.set(format_size(res.original_size))
         self.comp_size_var.set(format_size(res.compressed_size))
-        self.ratio_var.set(f"{res.compression_ratio:.4f} ({res.space_savings_percent:.2f}% saved)")
         self.time_var.set(f"{res.elapsed_seconds:.4f} s")
         self.verify_var.set("Pending Verification")
         self.verify_label.configure(foreground="#B45309")
         self.output_path_var.set(str(res.compressed_path))
         self.notes_var.set(res.plan.reason)
         self.progress_var.set(100.0)
-        self._set_busy(False, f"Compression complete: {res.compressed_path.name}")
+        self._set_busy(False, status_msg)
 
     def _on_archive_done(self, res) -> None:
         self.last_compressed_path = res.archive_path

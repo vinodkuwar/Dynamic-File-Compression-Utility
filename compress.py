@@ -21,10 +21,13 @@ import zstandard as zstd
 
 from config import (
     APP_VERSION,
+    AUTO_COMPARE_MAX_BYTES,
     CODEC_EXTENSIONS,
     MANIFEST_SUFFIX,
     MIN_DISK_MARGIN_BYTES,
     OUTPUT_DIR,
+    PASSTHROUGH_CODEC,
+    PASSTHROUGH_EXTENSION,
     SUPPORTED_CODECS,
     TEMP_SUFFIX,
     DFCError,
@@ -34,7 +37,7 @@ from config import (
     UnsupportedFormatError,
 )
 from detector import DetectionResult, detect_file
-from strategy import CompressionPlan, select_strategy
+from strategy import CompressionPlan, select_best_auto_plan, select_strategy
 
 ProgressCallback = Callable[[int, int], None]
 
@@ -59,6 +62,8 @@ class CompressionResult:
     used_parallel: bool
     dictionary_used: str | None
     plan: CompressionPlan
+    compression_beneficial: bool = True
+    fallback_used: bool = False
 
 
 def compute_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
@@ -199,6 +204,31 @@ def _stream_compress(
     return sha256_orig.hexdigest()
 
 
+def _stream_passthrough(
+    in_path: Path,
+    temp_out_path: Path,
+    chunk_size: int,
+    total_size: int,
+    progress_callback: ProgressCallback | None,
+) -> str:
+    """Copy original file losslessly to temp_out_path without compression."""
+    sha256_orig = hashlib.sha256()
+    processed = 0
+    with in_path.open("rb") as in_f, temp_out_path.open("wb") as out_f:
+        while True:
+            chunk = in_f.read(chunk_size)
+            if not chunk:
+                break
+            sha256_orig.update(chunk)
+            out_f.write(chunk)
+            processed += len(chunk)
+            if progress_callback:
+                progress_callback(processed, total_size)
+    if progress_callback and total_size == 0:
+        progress_callback(1, 1)
+    return sha256_orig.hexdigest()
+
+
 def _parallel_compress(
     in_path: Path,
     temp_out_path: Path,
@@ -263,7 +293,11 @@ def compress_file(
         )
 
     detection: DetectionResult = detect_file(in_path)
-    plan: CompressionPlan = select_strategy(detection, mode=mode, forced_codec=codec)
+    normalized_mode = mode.lower().strip()
+    if codec is None and normalized_mode == "auto" and dict_path is None and 0 < detection.file_size <= AUTO_COMPARE_MAX_BYTES:
+        plan: CompressionPlan = select_best_auto_plan(in_path, detection)
+    else:
+        plan = select_strategy(detection, mode=mode, forced_codec=codec)
 
     dict_bytes: bytes | None = None
     dict_used_str: str | None = None
@@ -276,7 +310,7 @@ def compress_file(
         dict_bytes = d_path.read_bytes()
         dict_used_str = str(d_path)
 
-    ext = CODEC_EXTENSIONS[plan.codec]
+    ext = PASSTHROUGH_EXTENSION if plan.codec == PASSTHROUGH_CODEC else CODEC_EXTENSIONS[plan.codec]
     if output_path is None:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         out_path = (OUTPUT_DIR / f"{in_path.name}{ext}").resolve()
@@ -305,7 +339,18 @@ def compress_file(
     temp_manifest = manifest_path.with_name(f"{manifest_path.name}{TEMP_SUFFIX}")
 
     try:
-        if plan.use_parallel and detection.file_size > 0:
+        effective_codec = plan.codec
+        effective_level = plan.level
+        used_parallel = plan.use_parallel
+        fallback_used = False
+        strategy_reason = plan.reason
+
+        if plan.codec == PASSTHROUGH_CODEC:
+            sha256_original = _stream_passthrough(
+                in_path, temp_out, plan.chunk_size, detection.file_size, progress_callback
+            )
+            fallback_used = True
+        elif plan.use_parallel and detection.file_size > 0:
             sha256_original = _parallel_compress(
                 in_path, temp_out, plan, dict_bytes, detection.file_size, progress_callback
             )
@@ -314,16 +359,75 @@ def compress_file(
                 in_path, temp_out, plan, dict_bytes, detection.file_size, progress_callback
             )
 
-        sha256_compressed = compute_sha256(temp_out)
         compressed_size = temp_out.stat().st_size
+
+        # If automatic/mode-selected compression did not reduce size, fall back to lossless passthrough
+        if (
+            codec is None
+            and dict_path is None
+            and detection.file_size > 0
+            and effective_codec != PASSTHROUGH_CODEC
+            and compressed_size >= detection.file_size
+        ):
+            sha256_original = _stream_passthrough(
+                in_path, temp_out, plan.chunk_size, detection.file_size, progress_callback
+            )
+            compressed_size = temp_out.stat().st_size
+            fallback_used = True
+            effective_codec = PASSTHROUGH_CODEC
+            effective_level = 0
+            used_parallel = False
+            strategy_reason = (
+                f"{plan.reason} Output was not smaller than original ({detection.file_size} B); "
+                "switched to lossless passthrough fallback."
+            )
+            if output_path is None:
+                fallback_out = (OUTPUT_DIR / f"{in_path.name}{PASSTHROUGH_EXTENSION}").resolve()
+                fallback_manifest = Path(f"{fallback_out}{MANIFEST_SUFFIX}")
+                if fallback_out.exists() and not overwrite:
+                    raise OverwriteError(
+                        f"Output file already exists: {fallback_out}. Pass overwrite=True or --force to replace it."
+                    )
+                if fallback_manifest.exists() and not overwrite:
+                    raise OverwriteError(
+                        f"Manifest file already exists: {fallback_manifest}. Pass overwrite=True or --force to replace it."
+                    )
+                out_path = fallback_out
+                manifest_path = fallback_manifest
+                new_temp_out = out_path.with_name(f"{out_path.name}{TEMP_SUFFIX}")
+                new_temp_manifest = manifest_path.with_name(f"{manifest_path.name}{TEMP_SUFFIX}")
+                os.replace(temp_out, new_temp_out)
+                temp_out = new_temp_out
+                temp_manifest = new_temp_manifest
+
+        sha256_compressed = compute_sha256(temp_out)
         elapsed = round(time.perf_counter() - start_time, 4)
 
         if detection.file_size > 0:
+            compression_beneficial = (not fallback_used) and (compressed_size < detection.file_size)
             ratio = round(compressed_size / detection.file_size, 4)
             savings = round((1.0 - (compressed_size / detection.file_size)) * 100.0, 2)
         else:
+            compression_beneficial = not fallback_used
             ratio = 1.0 if compressed_size == 0 else round(float(compressed_size), 4)
             savings = 0.0
+
+        if not compression_beneficial and not fallback_used:
+            strategy_reason = (
+                f"{strategy_reason} Warning: forced codec '{effective_codec}' produced larger output "
+                f"({compressed_size} B vs {detection.file_size} B original)."
+            )
+
+        effective_plan = CompressionPlan(
+            codec=effective_codec,
+            level=effective_level,
+            chunk_size=plan.chunk_size,
+            use_parallel=used_parallel,
+            skip_recommended=plan.skip_recommended or fallback_used,
+            mode=plan.mode,
+            workers=plan.workers if used_parallel else 1,
+            reason=strategy_reason,
+        )
 
         manifest_data = {
             "dfc_version": APP_VERSION,
@@ -336,10 +440,12 @@ def compress_file(
             "compressed_size": compressed_size,
             "compression_ratio": ratio,
             "space_savings_percent": savings,
-            "codec": plan.codec,
-            "compression_level": plan.level,
+            "codec": effective_codec,
+            "compression_level": effective_level,
             "mode": plan.mode,
-            "used_parallel": plan.use_parallel,
+            "used_parallel": used_parallel,
+            "compression_beneficial": compression_beneficial,
+            "fallback_used": fallback_used,
             "sha256_original": sha256_original,
             "sha256_compressed": sha256_compressed,
             "dictionary_used": dict_used_str,
@@ -351,7 +457,7 @@ def compress_file(
                 "text_ratio": detection.text_ratio,
                 "is_already_compressed": detection.is_already_compressed,
             },
-            "strategy_reason": plan.reason,
+            "strategy_reason": strategy_reason,
         }
 
         temp_manifest.write_text(json.dumps(manifest_data, indent=2), encoding="utf-8")
@@ -363,8 +469,8 @@ def compress_file(
             original_path=in_path,
             compressed_path=out_path,
             manifest_path=manifest_path,
-            codec=plan.codec,
-            level=plan.level,
+            codec=effective_codec,
+            level=effective_level,
             mode=plan.mode,
             original_size=detection.file_size,
             compressed_size=compressed_size,
@@ -373,9 +479,11 @@ def compress_file(
             sha256_original=sha256_original,
             sha256_compressed=sha256_compressed,
             elapsed_seconds=elapsed,
-            used_parallel=plan.use_parallel,
+            used_parallel=used_parallel,
             dictionary_used=dict_used_str,
-            plan=plan,
+            plan=effective_plan,
+            compression_beneficial=compression_beneficial,
+            fallback_used=fallback_used,
         )
     except DFCError:
         raise

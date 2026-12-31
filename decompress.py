@@ -24,6 +24,8 @@ from config import (
     EXTENSION_TO_CODEC,
     MANIFEST_SUFFIX,
     OUTPUT_DIR,
+    PASSTHROUGH_CODEC,
+    PASSTHROUGH_EXTENSION,
     SUPPORTED_CODECS,
     TEMP_SUFFIX,
     CorruptedDataError,
@@ -68,7 +70,7 @@ def detect_compression_codec(compressed_path: Path, manifest: dict | None = None
     """Identify the compression codec using manifest, magic bytes, or file extension."""
     if manifest and isinstance(manifest.get("codec"), str):
         codec = manifest["codec"].lower().strip()
-        if codec in SUPPORTED_CODECS:
+        if codec in SUPPORTED_CODECS or codec == PASSTHROUGH_CODEC:
             return codec
 
     with compressed_path.open("rb") as handle:
@@ -84,6 +86,8 @@ def detect_compression_codec(compressed_path: Path, manifest: dict | None = None
         return "zstd"
 
     ext = compressed_path.suffix.lower()
+    if ext == PASSTHROUGH_EXTENSION:
+        return PASSTHROUGH_CODEC
     if ext in EXTENSION_TO_CODEC:
         return EXTENSION_TO_CODEC[ext]
 
@@ -117,7 +121,7 @@ def _derive_default_filename(compressed_path: Path, codec: str, manifest: dict |
     if manifest and isinstance(manifest.get("original_filename"), str) and manifest["original_filename"]:
         return Path(manifest["original_filename"]).name
 
-    expected_ext = CODEC_EXTENSIONS.get(codec, "")
+    expected_ext = PASSTHROUGH_EXTENSION if codec == PASSTHROUGH_CODEC else CODEC_EXTENSIONS.get(codec, "")
     name = compressed_path.name
     if expected_ext and name.lower().endswith(expected_ext):
         stripped = name[: -len(expected_ext)]
@@ -145,12 +149,15 @@ def decompress_file(
         raise FileValidationError(f"Input path is not a file: {in_path}")
 
     compressed_size = in_path.stat().st_size
-    if compressed_size == 0:
-        raise CorruptedDataError(f"Compressed file is empty (0 bytes): {in_path}")
-
     manifest, manifest_path = _load_manifest_if_present(in_path)
     detected_codec = codec.lower().strip() if codec else detect_compression_codec(in_path, manifest)
-    if detected_codec not in SUPPORTED_CODECS:
+
+    if compressed_size == 0 and not (
+        detected_codec == PASSTHROUGH_CODEC and manifest and manifest.get("original_size") == 0
+    ):
+        raise CorruptedDataError(f"Compressed file is empty (0 bytes): {in_path}")
+
+    if detected_codec not in SUPPORTED_CODECS and detected_codec != PASSTHROUGH_CODEC:
         raise UnsupportedFormatError(
             f"Unsupported codec '{detected_codec}'. Supported: {', '.join(SUPPORTED_CODECS)}"
         )
@@ -181,7 +188,18 @@ def decompress_file(
 
     try:
         with temp_out.open("wb") as out_f:
-            if detected_codec == "gzip":
+            if detected_codec == PASSTHROUGH_CODEC:
+                with in_path.open("rb") as in_f:
+                    while True:
+                        chunk = in_f.read(chunk_size)
+                        if not chunk:
+                            break
+                        digest.update(chunk)
+                        out_f.write(chunk)
+                        if progress_callback:
+                            progress_callback(in_f.tell(), max(1, compressed_size))
+
+            elif detected_codec == "gzip":
                 with gzip.open(in_path, "rb") as gz_f:
                     while True:
                         chunk = gz_f.read(chunk_size)

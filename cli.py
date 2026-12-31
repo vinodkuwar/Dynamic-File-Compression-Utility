@@ -108,12 +108,24 @@ def main(argv: list[str] | None = None) -> int:
                 overwrite=args.force,
             )
             print(f"[Strategy] {res.plan.reason}")
+            if res.fallback_used:
+                print(
+                    "[Notice] Compression was not beneficial (no size reduction); "
+                    "stored original data losslessly via passthrough fallback."
+                )
+            elif not res.compression_beneficial:
+                print(
+                    f"[Warning] Forced codec '{res.codec}' increased file size "
+                    f"({res.original_size} B -> {res.compressed_size} B)."
+                )
+            header_tag = "[Passthrough]" if res.fallback_used else "[Compressed]"
             print(
-                f"[Compressed] {res.compressed_path}\n"
+                f"{header_tag} {res.compressed_path}\n"
                 f"  Codec: {res.codec} (level {res.level}, mode={res.mode}, parallel={res.used_parallel})\n"
                 f"  Original Size:   {_format_bytes(res.original_size)} ({res.original_size} B)\n"
                 f"  Compressed Size: {_format_bytes(res.compressed_size)} ({res.compressed_size} B)\n"
                 f"  Ratio: {res.compression_ratio:.4f} | Savings: {res.space_savings_percent:.2f}%\n"
+                f"  Beneficial:      {'Yes' if res.compression_beneficial else 'No'}\n"
                 f"  SHA-256 (orig):  {res.sha256_original}\n"
                 f"  Manifest:        {res.manifest_path}\n"
                 f"  Time:            {res.elapsed_seconds:.4f} s"

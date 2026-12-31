@@ -55,12 +55,16 @@ Different file formats respond differently to lossless compression algorithms. S
 
 1. **Inspection (`detector.py`):** Reads up to 64 KiB (`SAMPLE_READ_BYTES = 65536`) to check magic bytes, MIME type, Shannon entropy, and text ratio.
 2. **Already-Compressed / High-Entropy Check:** Files matching compressed signatures (e.g., PNG, JPEG, ZIP, PDF, MP4, GZIP, ZSTD) or having entropy `>= 7.5` with text ratio `< 0.5` are flagged with `skip_recommended=True` and routed to fast `zstd` level 1 to avoid wasted CPU.
-3. **Mode Routing (`strategy.py`):**
+3. **Mode Routing & Multi-Codec Comparison (`strategy.py`):**
+   - `auto` (`<= 2 MiB`, `AUTO_COMPARE_MAX_BYTES`): Compresses the file's data across all five supported codecs (`gzip`, `bz2`, `lzma`, `zstd`, `brotli`) and selects the codec producing the **smallest** valid compressed output.
+   - `auto` (`> 2 MiB`): Chooses `brotli` quality 6 for structured text `<= 5 MiB`, `lzma` preset 6 for low-entropy data (`entropy < 5.5` and `<= 25 MiB`), or `zstd` level 5 by default.
    - `fast`: Uses `zstd` level 1 for high throughput.
    - `balanced`: Uses `brotli` quality 6 for structured text `<= 5 MiB`, otherwise `zstd` level 6.
    - `max`: Uses `brotli` quality 11 for structured text `<= 5 MiB`, `bz2` level 9 for larger text `<= 20 MiB`, or `lzma` preset 9.
-   - `auto`: Chooses `brotli` quality 6 for structured text `<= 5 MiB`, `lzma` preset 6 for low-entropy data (`entropy < 5.5` and `<= 25 MiB`), or `zstd` level 5 by default.
-4. **Parallelism:** Files `>= 8 MiB` (`PARALLEL_THRESHOLD_BYTES`) with `gzip`, `bz2`, `lzma`, or `zstd` use `ThreadPoolExecutor` (`MAX_PARALLEL_WORKERS = min(4, cpu_count)`).
+4. **Lossless Passthrough Fallback & Forced-Codec Behavior (`compress.py`):**
+   - When automatic or mode-selected compression produces output `>= original_size` (for either `<= 2 MiB` or `> 2 MiB` files), DFC automatically falls back to a **lossless passthrough** (`codec: "none"`, `.dfc` output + `.dfc.json` manifest) so the output never becomes larger than the original, and clearly reports that compression was not beneficial.
+   - When a user explicitly forces a codec via `--codec` (e.g., `--codec zstd`) and the compressed output is larger than the original, DFC retains the requested codec, records `"compression_beneficial": false` in `.dfc.json`, and prints a clear warning.
+5. **Parallelism:** Files `>= 8 MiB` (`PARALLEL_THRESHOLD_BYTES`) with `gzip`, `bz2`, `lzma`, or `zstd` use `ThreadPoolExecutor` (`MAX_PARALLEL_WORKERS = min(4, cpu_count)`).
 
 ---
 
@@ -108,7 +112,7 @@ Dynamic File Compression Utility/
 │   └── screenshots/          # GUI and CLI screenshots
 ├── output/                   # Default output directory (.gitkeep tracked)
 ├── samples/                  # Sample txt, csv, and json files for testing
-└── tests/                    # Automated pytest suite (35 tests)
+└── tests/                    # Automated pytest suite (39 tests)
 ```
 
 ---
@@ -268,8 +272,8 @@ python -m pytest -v
 
 The test suite (`tests/`) covers:
 - `test_detector.py`: Text/CSV/JSON detection, empty files, magic bytes, high-entropy binaries, missing files.
-- `test_strategy.py`: Mode routing, already-compressed skip recommendation, parallel threshold, invalid arguments.
-- `test_compression.py`: All 5 codecs, `.dfc.json` manifests, empty/binary/large parallel files, overwrite protection, dictionary training & insufficient-sample handling.
+- `test_strategy.py`: Mode routing, already-compressed skip recommendation, parallel threshold, invalid arguments, and `select_best_auto_plan` smallest-codec/passthrough selection.
+- `test_compression.py`: All 5 codecs, `.dfc.json` manifests, empty/binary/large parallel files, overwrite protection, dictionary training & insufficient-sample handling, very small files, `890`-byte random files, already-compressed files, and `> 2 MiB` incompressible passthrough fallback.
 - `test_decompression.py`: Round-trip restoration for all 5 codecs, corrupted stream handling, unsupported format errors.
 - `test_verification.py`: `PASS` verification preserving originals, `FAIL` detection on tampered manifests.
 - `test_archive.py`: Structure-preserving TAR+Zstd archiving/extraction and path-traversal blocking.
@@ -279,7 +283,24 @@ The test suite (`tests/`) covers:
 ## 20. Sample Results
 
 ### Automated Test Suite
-- **Result:** `35 passed` (`0 failed`) in `pytest -v`.
+- **Result:** `39 passed` (`0 failed`) in `2.10s` via `python -m pytest -v`.
+
+### 890-Byte Incompressible Random File (`--mode auto` Passthrough Example)
+When compressing an 890-byte high-entropy random binary file in `auto` mode, none of the five codecs reduces the file size, so DFC automatically selects the lossless passthrough fallback and verifies integrity via SHA-256:
+
+```text
+[Detect] rand890.bin | Type: Binary Data (BIN) | MIME: application/octet-stream | Entropy: 7.8018 | Text Ratio: 0.3607
+[Strategy] Auto mode compared all 5 codecs on 890 B; no codec reduced file size. Using lossless passthrough fallback.
+[Notice] Compression was not beneficial (no size reduction); stored original data losslessly via passthrough fallback.
+[Passthrough] rand890.dfc
+  Codec: none (level 0, mode=auto, parallel=False)
+  Original Size:   890 B (890 B)
+  Compressed Size: 890 B (890 B)
+  Ratio: 1.0000 | Savings: 0.00%
+  Beneficial:      No
+  SHA-256 (orig):  d61c8b04879bace225b922c966562d0df30257c61f1456406fe91c60a23a83a4
+[PASS] Verification PASS: SHA-256 (d61c8b04879b...) and size (890 bytes) match.
+```
 
 ### Five-Codec Benchmark on `samples/sample.csv` (`1707 B`, `balanced` mode)
 
